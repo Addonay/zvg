@@ -1,0 +1,12 @@
+tests/structure/image/embedded-jpeg-as-image-jpeg
+tests/structure/image/embedded-jpeg-as-image-jpg
+tests/structure/image/embedded-jpeg-without-mime
+tests/structure/image/external-jpeg
+tests/structure/image/float-size
+tests/structure/image/no-height
+tests/structure/image/no-width
+tests/structure/image/no-width-and-height
+tests/structure/image/width-and-height-set-to-auto
+tests/text/font-variation-settings/explicit-overrides-auto
+tests/text/font-variation-settings/wght-100
+tests/text/font-variation-settings/xtra-extreme

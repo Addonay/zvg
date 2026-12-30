@@ -1,0 +1,7 @@
+.zig-cache/
+zig-out/
+zig-pkg/
+.ref/
+tests/out/
+src/_check_*.zig
+__pycache__/
