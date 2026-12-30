@@ -848,8 +848,14 @@ pub const FontDb = struct {
     /// Adds the faces of a font file.
     pub fn loadFontFile(self: *FontDb, io: std.Io, path: []const u8) !void {
         self.io = io;
-        const data = try std.Io.Dir.cwd().readFileAlloc(io, path, self.gpa, .unlimited);
-        defer self.gpa.free(data);
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer file.close(io);
+        const len = std.math.cast(usize, (try file.stat(io)).size) orelse return error.FileTooBig;
+        if (len == 0) return;
+        // Mapped, because only a few of its tables are read.
+        var map = try file.createMemoryMap(io, .{ .len = len, .protection = .{ .read = true }, .populate = false });
+        defer map.destroy(io);
+        const data: []const u8 = map.memory;
         const owned_path = try self.arena.allocator().dupe(u8, path);
         try self.loadFaces(.{ .file = owned_path }, data);
     }

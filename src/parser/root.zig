@@ -76,7 +76,8 @@ fn parseIn(tree_arena: *std.heap.ArenaAllocator, data: []const u8, options: *con
         return parseStr(tree_arena, decoded, options);
     }
     if (!std.unicode.utf8ValidateSlice(data)) return error.NotUtf8;
-    return parseStr(tree_arena, data, options);
+    // The tree points into its text, so it keeps a copy.
+    return parseStr(tree_arena, try arena.dupe(u8, data), options);
 }
 
 fn parseStr(tree_arena: *std.heap.ArenaAllocator, text: []const u8, options: *const Options) Error!*tree.Tree {

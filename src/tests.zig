@@ -63,6 +63,23 @@ test "a pattern tile of a billion pixels does not fill the memory" {
     try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, pixel(p, 15, 30));
 }
 
+test "the file's bytes may go once it is parsed" {
+    const svg = try a.dupe(u8,
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><g id="gone"><rect id="r&amp;" width="4" height="4" fill="#00f"/></g></svg>
+    );
+    const tree = zvg.parse(a, svg, &.{}) catch |e| {
+        a.free(svg);
+        return e;
+    };
+    defer tree.deinit();
+    @memset(svg, 'x');
+    a.free(svg);
+    try std.testing.expect(tree.nodeById("gone") != null or tree.nodeById("r&") != null);
+    var p = try zvg.renderAlloc(a, tree, .{});
+    defer p.deinit(a);
+    try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, pixel(p, 2, 2));
+}
+
 // Zig only runs the tests of files that a test names.
 test {
     _ = @import("css.zig");

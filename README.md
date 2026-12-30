@@ -19,7 +19,7 @@ defer pixmap.deinit(gpa);
 Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save git+https://github.com/Addonay/zvg.git#v0.1.0
+zig fetch --save git+https://github.com/Addonay/zvg.git#v0.1.1
 ```
 
 ```zig
