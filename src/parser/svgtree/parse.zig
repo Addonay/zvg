@@ -31,21 +31,27 @@ const IdMap = std.StringHashMapUnmanaged(xml.Node);
 /// before the document's own. `max_depth` limits how deep elements may nest,
 /// through `use` too.
 pub fn parseTree(arena: Allocator, xml_doc: *const xml.Document, injected: ?[]const u8, max_depth: u32) ParseError!*Document {
-    const doc = try arena.create(Document);
-    doc.* = .{ .arena = arena };
+    return parseIndexed(arena, arena, xml_doc, injected, max_depth);
+}
+
+pub fn parseIndexed(arena: Allocator, index: Allocator, xml_doc: *const xml.Document, injected: ?[]const u8, max_depth: u32) ParseError!*Document {
+    const doc = try index.create(Document);
+    doc.* = .{ .arena = arena, .index = index };
+    try doc.nodes.ensureTotalCapacityPrecise(index, xml_doc.nodes.len);
+    try doc.attrs.ensureTotalCapacityPrecise(index, xml_doc.attributes.len);
 
     // Build a map of id -> node for resolve_href.
     var id_map: IdMap = .empty;
     var all = xml_doc.descendants();
     while (all.next()) |node| {
         if (node.attribute("id")) |id| {
-            const gop = try id_map.getOrPut(arena, id);
+            const gop = try id_map.getOrPut(index, id);
             if (!gop.found_existing) gop.value_ptr.* = node;
         }
     }
 
     // Add a root node.
-    try doc.nodes.append(arena, .{ .kind = .root });
+    try doc.nodes.append(index, .{ .kind = .root });
 
     const style_texts = try styleTexts(arena, xml_doc);
     var style_sheet = try resolveCss(arena, style_texts, injected);
@@ -59,10 +65,10 @@ pub fn parseTree(arena: Allocator, xml_doc: *const xml.Document, injected: ?[]co
 
     var links = doc.descendants();
     while (links.next()) |node| {
-        if (node.attribute([]const u8, .id)) |id| try doc.links.put(arena, id, node.id);
+        if (node.attribute([]const u8, .id)) |id| try doc.links.put(index, id, node.id);
     }
 
-    doc.circular_references = try findCircularReferences(arena, doc);
+    doc.circular_references = try findCircularReferences(index, doc);
     return doc;
 }
 
@@ -392,13 +398,13 @@ fn resolveInherit(parent_id: NodeId, aid: AId, doc: *Document) Allocator.Error!b
             }
         }
         if (found) |a| {
-            try doc.attrs.append(doc.arena, a);
+            try doc.attrs.append(doc.index, a);
             return true;
         }
     } else {
         // Non-inheritable attributes can inherit a value only from a direct parent.
         if (firstAttribute(doc.get(parent_id), aid)) |a| {
-            try doc.attrs.append(doc.arena, a);
+            try doc.attrs.append(doc.index, a);
             return true;
         }
     }

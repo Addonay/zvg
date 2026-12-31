@@ -71,7 +71,7 @@ pub fn fillPath(ctx: *const root.Context, path: *const tree.Path, blend_mode: ra
     paint.anti_alias = path.rendering_mode.useShapeAntialiasing();
     paint.blend_mode = blend_mode;
 
-    try pixmap.fillPath(ctx.gpa, path.data, &paint, rule, transform, null);
+    try @import("../raster/painter.zig").fillPathIn(pixmap, a, path.data, &paint, rule, transform, null, ctx.coverage);
     return {};
 }
 
@@ -118,7 +118,7 @@ fn strokePath(ctx: *const root.Context, path: *const tree.Path, blend_mode: rast
     return {};
 }
 
-fn convertLinearGradient(arena: Allocator, gradient: *const tree.LinearGradient, opacity: f32) Allocator.Error!?raster.Shader {
+pub fn convertLinearGradient(arena: Allocator, gradient: *const tree.LinearGradient, opacity: f32) Allocator.Error!?raster.Shader {
     const base = try convertBaseGradient(arena, &gradient.base, opacity);
 
     return raster.LinearGradient.init(

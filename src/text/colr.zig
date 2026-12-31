@@ -362,7 +362,7 @@ pub const GlyphPainter = struct {
     }
 
     pub fn linearGradient(self: *GlyphPainter, stops: []ColorStop, extend: Extend, p0: Point, p1: Point, p2: Point) Allocator.Error!void {
-        sortStops(stops);
+        try sortStops(self.arena, stops);
         if (stops.len == 0) return;
         const v1: Point = .{ .x = p1.x - p0.x, .y = p1.y - p0.y };
         const v2: Point = .{ .x = p2.x - p0.x, .y = p2.y - p0.y };
@@ -386,7 +386,7 @@ pub const GlyphPainter = struct {
     }
 
     pub fn radialGradient(self: *GlyphPainter, stops: []ColorStop, extend: Extend, c0: Point, r0: f32, c1: Point, r1: f32) Allocator.Error!void {
-        sortStops(stops);
+        try sortStops(self.arena, stops);
         const line = (try normalStops(self.arena, stops, extend)) orelse return;
         const before = (try self.beginPaint()) orelse return;
         defer self.transform = before;
@@ -460,8 +460,8 @@ pub const GlyphPainter = struct {
     }
 };
 
-fn sortStops(stops: []ColorStop) void {
-    std.mem.sort(ColorStop, stops, {}, struct {
+fn sortStops(arena: Allocator, stops: []ColorStop) Allocator.Error!void {
+    try @import("../stable_sort.zig").sort(arena, ColorStop, stops, struct {
         fn before(_: void, a: ColorStop, b: ColorStop) bool {
             return a.offset < b.offset;
         }

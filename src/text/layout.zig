@@ -651,7 +651,7 @@ fn resolveRelativeShifts(arena: Allocator, text: *const tree.Text, offset: usize
     // while the clusters are in visual order, which differs in right-to-left text.
     const logical_order = try arena.alloc(usize, clusters.len);
     for (logical_order, 0..) |*slot, i| slot.* = i;
-    std.mem.sort(usize, logical_order, clusters, lessByCharIdx);
+    std.sort.heap(usize, logical_order, clusters, lessByCharIdx);
 
     const shifts = try arena.alloc(Shift, clusters.len);
     @memset(shifts, .{ .x = 0.0, .y = 0.0 });
@@ -668,6 +668,7 @@ fn resolveRelativeShifts(arena: Allocator, text: *const tree.Text, offset: usize
 }
 
 fn lessByCharIdx(clusters: []const GlyphCluster, a: usize, b: usize) bool {
+    if (clusters[a].char_idx == clusters[b].char_idx) return a < b;
     return clusters[a].char_idx < clusters[b].char_idx;
 }
 

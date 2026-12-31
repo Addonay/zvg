@@ -173,7 +173,7 @@ pub const StyleSheet = struct {
         self.rules.items.len = kept;
 
         // Sort the rules by specificity. The sort is stable, like Rust's `sort_by_cached_key`.
-        std.sort.block(Rule, self.rules.items, {}, ruleLessThan);
+        try @import("stable_sort.zig").sort(arena, Rule, self.rules.items, ruleLessThan);
     }
 
     /// Writes the style sheet back as CSS, one rule per line.

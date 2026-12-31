@@ -162,3 +162,42 @@ test {
         _ = @import("text/vertical_orientation.zig");
     }
 }
+
+test "flat backgrounds preserve opacity rounding, later detail and gradient transparency" {
+    const open =
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="37" height="21">
+    ;
+    const base =
+        \\<rect width="37" height="21" fill="#51b45f" fill-opacity=".47"/>
+        \\<rect width="37" height="21" fill="#9b355a" opacity=".31"/>
+    ;
+    const overlay =
+        \\<linearGradient id="g"><stop stop-color="red" stop-opacity=".1"/><stop offset="1" stop-color="green"/></linearGradient>
+        \\<rect width="37" height="21" fill="url(#g)"/>
+        \\<circle cx="11.4" cy="9.7" r="8" fill="blue" opacity=".71"/>
+        \\</svg>
+    ;
+    // A leading path outside the viewport prevents combining the background.
+    var reference = try draw(open ++ "<path d='M100 100h1v1z'/>" ++ base ++ overlay, .{});
+    defer reference.deinit(a);
+    var combined = try draw(open ++ base ++ overlay, .{});
+    defer combined.deinit(a);
+    try std.testing.expectEqualSlices(u8, reference.data, combined.data);
+    try std.testing.expect(pixel(combined, 0, 0)[3] > 120);
+}
+
+test "streamed isolated fill matches a real group layer with a transparent second fill" {
+    const open =
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="57" height="31">
+        \\<rect width="57" height="31" fill="#351271" fill-opacity=".43"/>
+        \\<g opacity=".67" transform="translate(1.2 3.9)">
+        \\<path d="M-3 1Q26 42 60 3L22 4Z" fill="#94ad13"/>
+    ;
+    const end = "</g></svg>";
+    var single = try draw(open ++ end, .{});
+    defer single.deinit(a);
+    // The second path lies entirely inside the first with zero fill opacity.
+    var group = try draw(open ++ "<rect x='21' y='8' width='1' height='1' fill-opacity='0'/>" ++ end, .{});
+    defer group.deinit(a);
+    try std.testing.expectEqualSlices(u8, group.data, single.data);
+}

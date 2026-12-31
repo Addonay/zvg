@@ -100,7 +100,8 @@ fn opsOf(pass: core.Pass, weights: [2][]const u16) [2]Op {
     return out;
 }
 
-fn decimated(arena: Allocator, src: Source, dst: Target, passes: []const core.Pass, weights: [2][]const u16) Allocator.Error!void {
+/// Input and output may overlap only when there is an intermediate plane.
+pub fn decimated(arena: Allocator, src: Source, dst: Target, passes: []const core.Pass, weights: [2][]const u16) Allocator.Error!void {
     const last = passes[passes.len - 1];
     var current: ?Plane = null;
     // Only the image a pass reads and the one it writes are alive at a time, so the memory of the
@@ -139,9 +140,8 @@ const Plane = struct {
         const stride = (spans[0].len() + 2 * PAD) * 4;
         const rows = spans[1].len();
 
-        const old_len = data.items.len;
-        try data.resize(arena, stride * rows);
-        if (stride * rows > old_len) @memset(data.items[old_len..], 0);
+        try data.ensureTotalCapacityPrecise(arena, stride * rows);
+        data.items.len = stride * rows;
 
         // Only the padding is cleared, as a pass writes every pixel in between.
         for (0..rows) |line| {

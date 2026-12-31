@@ -234,6 +234,7 @@ const NextChunk = union(enum) {
 
 const Context = struct {
     arena: Allocator,
+    index: Allocator,
     text: []const u8,
     diag: *Diagnostic,
     opt: xml.ParsingOptions,
@@ -262,7 +263,7 @@ const Context = struct {
         const new_child_id = NodeId.init(@intCast(self.nodes.items.len));
 
         const appending_element = std.meta.activeTag(kind) == .element;
-        try self.nodes.append(self.arena, .{
+        try self.nodes.append(self.index, .{
             .parent = self.parent_id,
             .prev_sibling = null,
             .next_subtree = null,
@@ -281,7 +282,7 @@ const Context = struct {
         self.awaiting_subtree.clearRetainingCapacity();
 
         if (!appending_element) {
-            try self.awaiting_subtree.append(self.arena, NodeId.init(@intCast(self.nodes.items.len - 1)));
+            try self.awaiting_subtree.append(self.index, NodeId.init(@intCast(self.nodes.items.len - 1)));
         }
 
         return new_child_id;
@@ -294,7 +295,7 @@ const Context = struct {
             _ = try self.appendNode(.{ .text = storage }, range);
         }
 
-        try self.after_text.append(self.arena, text);
+        try self.after_text.append(self.index, text);
     }
 
     fn mergeText(self: *Context) Error!void {
@@ -385,7 +386,7 @@ const Context = struct {
                 }
             }
 
-            try self.attributes.append(self.arena, .{
+            try self.attributes.append(self.index, .{
                 .name = attr_name,
                 .value = attr.value,
                 .range = attr.range,
@@ -462,7 +463,7 @@ const Context = struct {
                 _ = try self.appendNode(.{ .comment = .{ .borrowed = c.text } }, c.range);
             },
             .entity_declaration => |e| {
-                try self.entities.append(self.arena, .{ .name = e.name, .value = e.definition });
+                try self.entities.append(self.index, .{ .name = e.name, .value = e.definition });
             },
             .element_start => |e| {
                 try self.resetAfterText();
@@ -558,7 +559,7 @@ const Context = struct {
 
             try self.namespaces.pushNs(self.arena, self.diag, null, value_str);
         } else {
-            try self.current_attributes.append(self.arena, .{
+            try self.current_attributes.append(self.index, .{
                 .prefix = prefix,
                 .local = local,
                 .value = value,
@@ -594,7 +595,7 @@ const Context = struct {
                     .attributes = attributes,
                     .namespaces = namespaces,
                 } }, .{ .start = self.tag_name.pos, .end = token_range.end });
-                try self.awaiting_subtree.append(self.arena, new_element_id);
+                try self.awaiting_subtree.append(self.index, new_element_id);
             },
             .close => |c| {
                 // should never fail as we start with the single prefix of the
@@ -611,7 +612,7 @@ const Context = struct {
                         return xml.fail(self.diag, error.unexpected_close_tag, self.textPos(token_range.start));
                     }
                 }
-                try self.awaiting_subtree.append(self.arena, self.parent_id);
+                try self.awaiting_subtree.append(self.index, self.parent_id);
 
                 if (self.nodes.items[self.parent_id.getUsize()].parent) |id| {
                     self.parent_id = id;
@@ -630,7 +631,7 @@ const Context = struct {
                     .attributes = attributes,
                     .namespaces = namespaces,
                 } }, .{ .start = self.tag_name.pos, .end = token_range.end });
-                try self.parent_prefixes.append(self.arena, self.tag_name.prefix);
+                try self.parent_prefixes.append(self.index, self.tag_name.prefix);
             },
         }
     }
@@ -853,12 +854,19 @@ fn genQnameString(arena: Allocator, prefix: []const u8, local: []const u8) Error
 
 /// Parses `text`. Called by `xml.Document.parseWithDiagnostic`.
 pub fn parseDocument(arena: Allocator, text: []const u8, opt: xml.ParsingOptions, diag: *Diagnostic) Error!xml.Document {
+    return parseIndexed(arena, arena, text, opt, diag);
+}
+
+/// Keep normalized strings in arena. Only the document index and temporary
+/// parser stacks use index, which can be discarded after reading the XML.
+pub fn parseIndexed(arena: Allocator, index: Allocator, text: []const u8, opt: xml.ParsingOptions, diag: *Diagnostic) Error!xml.Document {
     if (!std.unicode.utf8ValidateSlice(text)) {
         return xml.fail(diag, error.not_utf8, .{ .row = 1, .col = 1 });
     }
 
     var ctx: Context = .{
         .arena = arena,
+        .index = index,
         .text = text,
         .diag = diag,
         .opt = opt,
@@ -868,7 +876,13 @@ pub fn parseDocument(arena: Allocator, text: []const u8, opt: xml.ParsingOptions
     };
 
     // Add a root node.
-    try ctx.nodes.append(arena, .{
+    // Bound speculative allocations even for malformed or text-heavy input.
+    if (text.len >= 2048) {
+        const sample = text[0..@min(text.len, 256 * 1024)];
+        try ctx.nodes.ensureTotalCapacityPrecise(index, @min(8192, std.mem.countScalar(u8, sample, '<') + 1));
+        try ctx.attributes.ensureTotalCapacityPrecise(index, @min(32768, std.mem.countScalar(u8, sample, '=')));
+    }
+    try ctx.nodes.append(index, .{
         .parent = null,
         .prev_sibling = null,
         .next_subtree = null,
@@ -879,7 +893,7 @@ pub fn parseDocument(arena: Allocator, text: []const u8, opt: xml.ParsingOptions
 
     try ctx.namespaces.pushNs(arena, diag, xml.NS_XML_PREFIX, xml.NS_XML_URI);
 
-    try ctx.parent_prefixes.append(arena, "");
+    try ctx.parent_prefixes.append(index, "");
 
     try tok.parse(text, opt.allow_dtd, &ctx, diag);
 

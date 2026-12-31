@@ -19,6 +19,7 @@ const parse = @import("parse.zig");
 pub const AId = names.AId;
 pub const EId = names.EId;
 pub const parseTree = parse.parseTree;
+pub const parseIndexed = parse.parseIndexed;
 
 /// What building the tree can fail with.
 pub const ParseError = error{ NodesLimitReached, NoRootNode } || Allocator.Error;
@@ -95,9 +96,10 @@ pub const CircularKey = struct {
     aid: AId,
 };
 
-/// The SVG tree. Everything in it is allocated from `arena`.
+/// The index is needed only during conversion. Strings can outlive it.
 pub const Document = struct {
     arena: Allocator,
+    index: Allocator,
     nodes: std.ArrayList(NodeData) = .empty,
     attrs: std.ArrayList(Attribute) = .empty,
     links: std.StringHashMapUnmanaged(NodeId) = .empty,
@@ -135,7 +137,7 @@ pub const Document = struct {
     /// Adds `kind` as the last child of `parent_id`, and returns its id.
     pub fn append(self: *Document, parent_id: NodeId, kind: NodeKind) Allocator.Error!NodeId {
         const new_child_id = NodeId.init(self.nodes.items.len);
-        try self.nodes.append(self.arena, .{ .parent = parent_id, .kind = kind });
+        try self.nodes.append(self.index, .{ .parent = parent_id, .kind = kind });
 
         const last_child_id: ?NodeId = if (self.nodes.items[parent_id.getUsize()].children) |c| c.last else null;
         if (last_child_id) |id| self.nodes.items[id.getUsize()].next_sibling = new_child_id;
@@ -150,7 +152,7 @@ pub const Document = struct {
 
     /// Adds an attribute to the list. Attributes of one element are kept together.
     pub fn appendAttribute(self: *Document, name: AId, value: []const u8, important: bool) Allocator.Error!void {
-        try self.attrs.append(self.arena, .{ .name = name, .value = value, .important = important });
+        try self.attrs.append(self.index, .{ .name = name, .value = value, .important = important });
     }
 };
 

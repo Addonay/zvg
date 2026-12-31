@@ -19,7 +19,7 @@ defer pixmap.deinit(gpa);
 Needs Zig 0.17.1.
 
 ```sh
-zig fetch --save git+https://github.com/Addonay/zvg.git#v0.1.1
+zig fetch --save git+https://github.com/Addonay/zvg.git#v0.1.2
 ```
 
 ```zig
@@ -87,3 +87,58 @@ tests/suite.py --damage 1 60    # spoil every test file at random: nothing may c
 
 [docs/PORTING.md](docs/PORTING.md) says how the Rust maps to the Zig. Credits are in
 [NOTICE.md](NOTICE.md).
+
+### Measure parsing and rendering
+
+```sh
+zig build bench -Doptimize=ReleaseFast
+python3 tools/bench-scenes.py /tmp/zvg-scenes
+zig-out/bin/zvg-bench /tmp/zvg-scenes/*.svg
+```
+
+You can also pass your own self-contained SVGs. The benchmark uses default options
+without external fonts or image files. It prints a hash of the premultiplied RGBA
+bytes and the median time per operation across seven batches of at least 10 ms.
+Rendering reuses the parsed tree and includes pixel allocation and cleanup.
+File reads, hashing and PNG encoding are outside the timings. Compare the same
+files with the same Zig version, CPU target and build mode.
+
+### Compare CPU renderers on Linux
+
+Use the resvg checkout from `tools/fetch-reference.sh` and ThorVG 1.2.0
+(revision `75f0860`) in `.ref/thorvg`. With Cargo, Meson, Ninja and a C++
+compiler installed, run the following after building the benchmark and generating
+the scenes above.
+
+```sh
+sh tools/compare/build.sh
+taskset -c 2 python3 tools/compare/run.py /tmp/zvg-scenes/*.svg .ref/thorvg/test/res/test0.svg
+```
+
+Choose an available CPU in place of 2. The harness builds native release binaries
+and sets ThorVG to zero worker threads with partial rendering disabled. Each
+sample starts with SVG bytes in memory, constructs a fresh document, renders
+into a new transparent RGBA buffer and frees it. Engine startup, file I/O and
+the first warm-up are excluded. The filter tables stay warm between iterations.
+Use self-contained SVGs with integer dimensions, no text and no embedded images.
+The harness checks dimensions and reports the mean absolute difference per
+premultiplied channel (0–255) against ZVG. Inspect differences before treating
+timings as equivalent work. The engines can implement different SVG features.
+
+GNU time (`/usr/bin/time`) measures peak resident memory in MiB per process,
+including startup, allocator retention, warm-up and the output buffer. The
+warm-up image is released before timing. Set `ROUNDS=3` for medians across
+three fresh processes per engine. A zero error reported as `exact` means every
+output byte matched. The comparison uses the SVG loader alone in ThorVG. ZVG
+retains the default text and image support.
+
+The scenes include controls for optimizations that depend on the artwork.
+Compare `gradient` (four opaque layers) with `single-gradient`, `edges`
+(repeated geometry) with `varied`, and `layers` (uniform background) with
+`overlap`. Include your own artwork before extrapolating from these cases.
+
+For a size-oriented CLI build with the default features, use
+`zig build -Doptimize=ReleaseSmall --prefix zig-out/small`. Measure that
+artifact separately from the ReleaseFast benchmark.
+
+[Measured timings, memory, size and output differences](docs/BENCHMARKS.md) · [Next rasterizer target](docs/BENCHMARKS.md#next-target-varied-geometry)

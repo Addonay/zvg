@@ -63,7 +63,7 @@ pub const BasicEdgeBuilder = struct {
 
     pub fn init(arena: Allocator, clip_shift: i32) Allocator.Error!BasicEdgeBuilder {
         return BasicEdgeBuilder{
-            .edges = try std.ArrayList(Edge).initCapacity(arena, 64), // TODO: stack array + fallback
+            .edges = try std.ArrayList(Edge).initCapacity(arena, 10),
             .clip_shift = clip_shift,
         };
     }
@@ -75,22 +75,26 @@ pub const BasicEdgeBuilder = struct {
         p: *const Path,
         clip: ?*const ShiftedIntRect,
         clip_shift: i32,
-    ) Allocator.Error!?[]const Edge {
+    ) Allocator.Error!?std.ArrayList(Edge) {
         // If we're convex, then we need both edges, even if the right edge is past the clip.
         // let can_cull_to_the_right = !path.isConvex();
         const can_cull_to_the_right = false; // TODO: this
 
         var builder = try BasicEdgeBuilder.init(arena, clip_shift);
+        // Reserve both sentinel slots up front. The scan converter sorts
+        // and links the interior in place without duplicating the edges.
+        try builder.edges.ensureTotalCapacity(arena, @min(1024, p.verbs.len) + 2);
+        builder.edges.appendAssumeCapacity(undefined);
         if (!try builder.build(arena, p, clip, can_cull_to_the_right)) {
             log.warn("infinite or NaN segments detected during edges building", .{});
             return null;
         }
 
-        if (builder.edges.items.len < 2) {
+        if (builder.edges.items.len < 3) {
             return null;
         }
 
-        return builder.edges.items;
+        return builder.edges;
     }
 
     // TODO: build_poly
@@ -169,7 +173,7 @@ pub const BasicEdgeBuilder = struct {
         if (LineEdge.init(points[0], points[1], self.clip_shift)) |edge_val| {
             var edge = edge_val;
             const combine: Combine = blk: {
-                if (edge.isVertical() and self.edges.items.len > 0) {
+                if (edge.isVertical() and self.edges.items.len > 1) {
                     const last = &self.edges.items[self.edges.items.len - 1];
                     switch (last.*) {
                         .line => |*last_line| break :blk combineVertical(&edge, last_line),

@@ -557,7 +557,7 @@ fn resolveFontFeatures(arena: Allocator, node: SvgNode) ![]const svgtypes.FontFe
     }
 
     // Sorted by tag, as a `BTreeMap` gives them.
-    std.mem.sort(svgtypes.FontFeature, features.items, {}, featureLessThan);
+    std.sort.heap(svgtypes.FontFeature, features.items, {}, featureLessThan);
     return features.toOwnedSlice(arena);
 }
 

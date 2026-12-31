@@ -31,6 +31,14 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Turn an SVG into a PNG: zig build run -- in.svg out.png").dependOn(&run.step);
 
+    const bench = b.addExecutable(.{ .name = "zvg-bench", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zvg", .module = zvg }},
+    }) });
+    b.step("bench", "Build the in-memory SVG benchmark").dependOn(&b.addInstallArtifact(bench, .{}).step);
+
     const unit = b.addTest(.{ .root_module = zvg });
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(unit).step);
 

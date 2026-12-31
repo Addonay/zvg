@@ -1454,7 +1454,11 @@ fn load8888Tail(tail: usize, data: []const PremultipliedColorU8, r: *f32x8, g: *
 
 /// `unnorm`: clamp to [0, 1], scale to [0, 255], round.
 fn unnorm(v: f32x8) i32x8 {
-    return roundIntV(vmin(vmax(v, zero), one) * @as(f32x8, @splat(255.0)));
+    // At 2^23 the spacing between f32 values is one. Adding this bias
+    // rounds bounded channels to nearest-even without scalar range checks.
+    const bias: f32x8 = @splat(8388608);
+    const scaled = vmin(vmax(v, zero), one) * @as(f32x8, @splat(255.0));
+    return @intFromFloat((scaled + bias) - bias);
 }
 
 fn store8888(r: f32x8, g: f32x8, b: f32x8, a: f32x8, data: *[STAGE_WIDTH]PremultipliedColorU8) void {
@@ -1488,5 +1492,15 @@ fn store8888Tail(r: f32x8, g: f32x8, b: f32x8, a: f32x8, tail: usize, data: []Pr
         );
 
         if (i + 1 == tail) break;
+    }
+}
+
+test "vector unnorm matches the original rounding at every half step" {
+    for (0..255) |i| {
+        const half = (@as(f32, @floatFromInt(i)) + 0.5) / 255;
+        const eps = std.math.floatEps(f32);
+        const v: f32x8 = .{ half - eps, half, half + eps, -1, 2, std.math.nan(f32), std.math.inf(f32), 0 };
+        const reference = roundIntV(vmin(vmax(v, zero), one) * @as(f32x8, @splat(255)));
+        try std.testing.expectEqual(reference, unnorm(v));
     }
 }

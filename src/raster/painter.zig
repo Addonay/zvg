@@ -228,11 +228,11 @@ fn fillRectIn(self: *PixmapMut, arena: Allocator, rect: Rect, paint: *const Pain
         }
     } else {
         const path = try tsp.PathBuilder.fromRect(arena, rect);
-        try fillPathIn(self, arena, &path, paint, .winding, transform, mask);
+        try fillPathIn(self, arena, &path, paint, .winding, transform, mask, null);
     }
 }
 
-fn fillPathIn(
+pub fn fillPathIn(
     self: *PixmapMut,
     arena: Allocator,
     path: *const Path,
@@ -240,6 +240,7 @@ fn fillPathIn(
     fill_rule: FillRule,
     transform: Transform,
     mask: ?*const Mask,
+    cache: ?*scan.path_aa.Cache,
 ) Allocator.Error!void {
     if (transform.isIdentity()) {
         // This is sort of similar to SkDraw::drawPath
@@ -255,7 +256,11 @@ fn fillPathIn(
             return;
         }
 
-        // TODO: ignore paths outside the pixmap
+        // The control point bounds enclose every curve in device space.
+        if (path_bounds.right <= 0 or path_bounds.bottom <= 0 or
+            path_bounds.left >= @as(f32, @floatFromInt(self.size.width)) or
+            path_bounds.top >= @as(f32, @floatFromInt(self.size.height))) return;
+
         if (DrawTiler.init(self.size.width, self.size.height)) |tiler_init| {
             var tiler = tiler_init;
             var cur: Path = path.*; // TODO: avoid cloning
@@ -294,7 +299,7 @@ fn fillPathIn(
             var blitter_impl = (try pipeline.RasterPipelineBlitter.init(arena, paint, submask, &subpix)) orelse return; // nothing to do, all good
             const blitter = blitter_impl.asBlitter();
             if (paint.anti_alias) {
-                try scan.path_aa.fillPath(arena, path, fill_rule, &clip_rect, blitter);
+                try scan.path_aa.fillCached(arena, path, fill_rule, &clip_rect, blitter, cache);
             } else {
                 try scan.path.fillPath(arena, path, fill_rule, &clip_rect, blitter);
             }
@@ -306,7 +311,7 @@ fn fillPathIn(
         };
         var p = paint.*;
         p.shader.transform(transform);
-        try fillPathIn(self, arena, &tp, &p, fill_rule, Transform.identity, mask);
+        try fillPathIn(self, arena, &tp, &p, fill_rule, Transform.identity, mask, cache);
     }
 }
 
@@ -398,7 +403,7 @@ fn strokePathIn(
             log.warn("path stroking failed", .{});
             return;
         };
-        try fillPathIn(self, arena, &stroked, paint, .winding, transform, mask);
+        try fillPathIn(self, arena, &stroked, paint, .winding, transform, mask, null);
     }
 }
 
@@ -476,7 +481,7 @@ pub fn mutFillRect(self: *PixmapMut, gpa: Allocator, rect: Rect, paint: *const P
 pub fn mutFillPath(self: *PixmapMut, gpa: Allocator, path: *const Path, paint: *const Paint, fill_rule: FillRule, transform: Transform, mask: ?*const Mask) Allocator.Error!void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    try fillPathIn(self, arena.allocator(), path, paint, fill_rule, transform, mask);
+    try fillPathIn(self, arena.allocator(), path, paint, fill_rule, transform, mask, null);
 }
 
 /// `PixmapMut::stroke_path`. Temporary memory comes from a short arena over `gpa`.

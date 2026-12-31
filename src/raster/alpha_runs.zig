@@ -28,9 +28,8 @@ pub const AlphaRuns = struct {
     pub fn init(arena: Allocator, width: u32) Allocator.Error!AlphaRuns {
         const len: usize = @as(usize, width) + 1;
         const runs = try arena.alloc(AlphaRun, len);
-        @memset(runs, null);
+        // reset seeds the only run. Splits initialize each new run head.
         const alpha = try arena.alloc(u8, len);
-        @memset(alpha, 0);
         var r: AlphaRuns = .{ .runs = runs, .alpha = alpha };
         r.reset(width);
         return r;
@@ -81,113 +80,45 @@ pub const AlphaRuns = struct {
         max_value: u8,
         offset_x: usize,
     ) usize {
-        var middle_count = middle_count_in;
-        var x: usize = @as(usize, x_in);
-
-        var runs_offset = offset_x;
-        var alpha_offset = offset_x;
-        var last_alpha_offset = offset_x;
-        x -= offset_x;
-
+        var pos: usize = x_in;
+        var last = offset_x;
+        // Split only at the span start. While adding coverage we already
+        // visit each run, so split the final one there instead of rescanning.
+        var cursor = offset_x;
+        while (cursor < pos) {
+            const n = self.takeRun(cursor, pos - cursor);
+            cursor += n;
+        }
         if (start_alpha != 0) {
-            breakRun(self.runs[runs_offset..], self.alpha[alpha_offset..], x, 1);
-            // I should be able to just add alpha[x] + start_alpha.
-            // However, if the trailing edge of the previous span and the leading
-            // edge of the current span round to the same super-sampled x value,
-            // I might overflow to 256 with this add, hence the funny subtract (crud).
-            const tmp: u16 = @as(u16, self.alpha[alpha_offset + x]) + @as(u16, start_alpha);
-            std.debug.assert(tmp <= 256);
-            // was (tmp >> 7), but that seems wrong if we're trying to catch 256
-            self.alpha[alpha_offset + x] = @truncate(tmp - (tmp >> 8));
-
-            runs_offset += x + 1;
-            alpha_offset += x + 1;
-            x = 0;
+            _ = self.takeRun(pos, 1);
+            self.alpha[pos] = catchOverflow(@as(u16, self.alpha[pos]) + start_alpha);
+            pos += 1;
         }
-
-        if (middle_count != 0) {
-            breakRun(self.runs[runs_offset..], self.alpha[alpha_offset..], x, middle_count);
-            alpha_offset += x;
-            runs_offset += x;
-            x = 0;
-            while (true) {
-                const a = catchOverflow(@as(u16, self.alpha[alpha_offset]) + @as(u16, max_value));
-                self.alpha[alpha_offset] = a;
-
-                const n: usize = self.runs[runs_offset].?;
-                std.debug.assert(n <= middle_count);
-                alpha_offset += n;
-                runs_offset += n;
-                middle_count -= n;
-
-                if (middle_count == 0) break;
+        if (middle_count_in != 0) {
+            const end = pos + middle_count_in;
+            while (pos < end) {
+                const n = self.takeRun(pos, end - pos);
+                self.alpha[pos] = catchOverflow(@as(u16, self.alpha[pos]) + max_value);
+                pos += n;
             }
-
-            last_alpha_offset = alpha_offset;
+            last = pos;
         }
-
         if (stop_alpha != 0) {
-            breakRun(self.runs[runs_offset..], self.alpha[alpha_offset..], x, 1);
-            alpha_offset += x;
-            self.alpha[alpha_offset] += stop_alpha;
-            last_alpha_offset = alpha_offset;
+            _ = self.takeRun(pos, 1);
+            self.alpha[pos] += stop_alpha;
+            last = pos;
         }
-
-        // new offset_x
-        return last_alpha_offset;
+        return last;
     }
 
-    /// Break the runs in the buffer at offsets x and x+count, properly
-    /// updating the runs to the right and left.
-    ///
-    /// i.e. from the state AAAABBBB, run-length encoded as A4B4,
-    /// break_run(..., 2, 5) would produce AAAABBBB rle as A2A2B3B1.
-    /// Allows add() to sum another run to some of the new sub-runs.
-    /// i.e. adding ..CCCCC. would produce AADDEEEB, rle as A2D2E3B1.
-    fn breakRun(runs: []AlphaRun, alpha: []u8, x_in: usize, count: usize) void {
-        var x = x_in;
-        std.debug.assert(count > 0);
-
-        const orig_x = x;
-        var runs_offset: usize = 0;
-        var alpha_offset: usize = 0;
-
-        while (x > 0) {
-            const n: usize = runs[runs_offset].?;
-            std.debug.assert(n > 0);
-
-            if (x < n) {
-                alpha[alpha_offset + x] = alpha[alpha_offset];
-                runs[runs_offset + 0] = run(x);
-                runs[runs_offset + x] = run(n - x);
-                break;
-            }
-            runs_offset += n;
-            alpha_offset += n;
-            x -= n;
-        }
-
-        runs_offset = orig_x;
-        alpha_offset = orig_x;
-        x = count;
-
-        while (true) {
-            const n: usize = runs[runs_offset].?;
-            std.debug.assert(n > 0);
-
-            if (x < n) {
-                alpha[alpha_offset + x] = alpha[alpha_offset];
-                runs[runs_offset + 0] = run(x);
-                runs[runs_offset + x] = run(n - x);
-                break;
-            }
-
-            x -= n;
-            if (x == 0) break;
-
-            runs_offset += n;
-            alpha_offset += n;
-        }
+    /// Preserve the old coverage on the untouched suffix.
+    inline fn takeRun(self: *AlphaRuns, pos: usize, limit: usize) usize {
+        const len: usize = self.runs[pos].?;
+        if (len <= limit) return len;
+        self.alpha[pos + limit] = self.alpha[pos];
+        self.runs[pos] = run(limit);
+        self.runs[pos + limit] = run(len - limit);
+        return limit;
     }
 
     /// Cut (at offset x in the buffer) a run into two shorter runs with
@@ -217,3 +148,18 @@ pub const AlphaRuns = struct {
         }
     }
 };
+
+test "coverage splits preserve suffixes and accumulate across existing boundaries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var row = try AlphaRuns.init(arena.allocator(), 12);
+    const cursor = row.add(1, 16, 3, 32, 64, 0);
+    _ = row.add(7, 0, 4, 0, 64, cursor);
+    _ = row.add(3, 48, 5, 16, 64, 0);
+    const expected = [_]u8{ 0, 16, 64, 112, 128, 96, 64, 128, 128, 80, 64, 0 };
+    var pos: usize = 0;
+    while (row.runs[pos]) |len| : (pos += len) {
+        for (expected[pos..][0..len]) |want| try std.testing.expectEqual(want, row.alpha[pos]);
+    }
+    try std.testing.expectEqual(expected.len, pos);
+}

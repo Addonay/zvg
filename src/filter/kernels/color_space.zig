@@ -44,12 +44,32 @@ pub fn convert(arena: Allocator, src: Source, dst: Target, from: core.ColorSpace
     }
 }
 
-/// One exact result for every combination of alpha (outer index) and premultiplied color value.
-/// Rust keeps the two tables in statics; here each conversion builds the one it needs.
-fn buildTable(arena: Allocator, to_linear: bool) Allocator.Error!*const [256][256]u8 {
-    const table = try arena.create([256][256]u8);
-    table.* = std.mem.zeroes([256][256]u8);
+const Table = [256][256]u8;
+const Cache = struct {
+    const State = enum(u8) { empty, building, ready };
+    state: std.atomic.Value(State) = .init(.empty),
+    table: Table = undefined,
+};
 
+// One immutable table per transfer direction. A concurrent first caller can
+// use its own arena instead of waiting for another thread to finish.
+var tables: [2]Cache = .{ .{}, .{} };
+
+fn buildTable(arena: Allocator, to_linear: bool) Allocator.Error!*const Table {
+    const cache = &tables[@intFromBool(to_linear)];
+    if (cache.state.load(.acquire) == .ready) return &cache.table;
+    if (cache.state.cmpxchgStrong(.empty, .building, .monotonic, .monotonic) == null) {
+        fillTable(&cache.table, to_linear);
+        cache.state.store(.ready, .release);
+        return &cache.table;
+    }
+    const local = try arena.create(Table);
+    fillTable(local, to_linear);
+    return local;
+}
+
+fn fillTable(table: *Table, to_linear: bool) void {
+    @memset(&table[0], 0);
     for (table[1..], 1..) |*row, alpha_index| {
         const alpha: f32 = @floatFromInt(alpha_index);
 
@@ -61,8 +81,6 @@ fn buildTable(arena: Allocator, to_linear: bool) Allocator.Error!*const [256][25
 
         @memset(row[alpha_index..], @intCast(alpha_index));
     }
-
-    return table;
 }
 
 fn srgbToLinear(c: f32) f32 {
@@ -80,5 +98,15 @@ fn linearToSrgb(c: f32) f32 {
     } else {
         const exponent: f32 = @as(f32, 1.0) / @as(f32, 2.4);
         return 1.055 * powf(c, exponent) - 0.055;
+    }
+}
+
+test "both transfer directions reuse exact tables without arena allocations" {
+    for ([_]bool{ false, true }) |linear| {
+        const cached = try buildTable(std.testing.failing_allocator, linear);
+        try std.testing.expect(cached == try buildTable(std.testing.failing_allocator, linear));
+        var expected: Table = undefined;
+        fillTable(&expected, linear);
+        try std.testing.expectEqualSlices(u8, std.mem.asBytes(&expected), std.mem.asBytes(cached));
     }
 }

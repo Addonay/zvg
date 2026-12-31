@@ -48,6 +48,7 @@ pub const RasterPipelineBlitter = struct {
     blit_rect_rp: RasterPipeline,
     blit_mask_rp: RasterPipeline,
     is_mask: bool,
+    solid: ?Solid = null,
 
     /// Returns null when the paint draws nothing (or the mask does not match the pixmap).
     pub fn init(
@@ -222,6 +223,11 @@ pub const RasterPipelineBlitter = struct {
             .blit_rect_rp = blit_rect_rp,
             .blit_mask_rp = blit_mask_rp,
             .is_mask = false,
+            .solid = if (mask == null and paint.isSolidColor() and paint.colorspace == .linear and
+                blit_anti_h_rp.kind == .low and (blend_mode == .source or blend_mode == .source_over))
+                .{ .rgba = blit_anti_h_rp.ctx.uniform_color.rgba, .over = blend_mode == .source_over }
+            else
+                null,
         };
     }
 
@@ -327,6 +333,22 @@ pub const RasterPipelineBlitter = struct {
     }
 
     pub fn blitAntiH(self: *RasterPipelineBlitter, x_start: u32, y: u32, aa: []AlphaU8, runs: []AlphaRun) void {
+        // Solid spans share the row address and never need the mask pipeline.
+        if (self.solid) |solid| {
+            const row = self.pixmap.pixelsMut()[root.subOffset(self.pixmap, x_start, y)..];
+            var offset: usize = 0;
+            while (runs[offset]) |width| : (offset += width) {
+                const coverage = aa[offset];
+                if (coverage == 0) continue;
+                const pixels = row[offset..][0..width];
+                if (coverage == 255 and self.memset2d_color != null) {
+                    @memset(pixels, self.memset2d_color.?);
+                } else {
+                    solid.span(pixels, coverage);
+                }
+            }
+            return;
+        }
         var x = x_start;
         const mask_ctx = self.maskCtx();
 
@@ -417,6 +439,14 @@ pub const RasterPipelineBlitter = struct {
             return;
         }
 
+        if (self.solid) |solid| {
+            for (0..rect.height) |y| {
+                const start = root.subOffset(self.pixmap, rect.x, rect.y + y);
+                solid.span(self.pixmap.pixelsMut()[start..][0..rect.width], 255);
+            }
+            return;
+        }
+
         const mask_ctx = self.maskCtx();
 
         self.blit_rect_rp.run(rect, .{}, mask_ctx, self.pixmap_src, self.pixmap);
@@ -434,3 +464,55 @@ pub const RasterPipelineBlitter = struct {
         self.blit_mask_rp.run(clip, aa_mask_ctx, mask_ctx, self.pixmap_src, self.pixmap);
     }
 };
+
+// Fuse uniform_color, coverage and destination blending. Source interpolates
+// before rounding, whereas source-over rounds the covered source first.
+const Solid = struct {
+    rgba: @Vector(4, u16),
+    over: bool,
+
+    fn span(self: Solid, pixels: []PremultipliedColorU8, coverage: u8) void {
+        const V = @Vector(4, u16);
+        const bias: V = @splat(255);
+        const product = self.rgba * @as(V, @splat(coverage));
+        const scaled = (product + bias) >> @splat(8);
+        const weight: u16 = 255 - (if (self.over) scaled[3] else @as(u16, coverage));
+        const add = if (self.over) (scaled << @splat(8)) + bias else product + bias;
+        var i: usize = 0;
+        while (i + 4 <= pixels.len) : (i += 4) {
+            const block = std.mem.asBytes(pixels[i..][0..4]);
+            const bytes: @Vector(16, u8) = block.*;
+            const wide: @Vector(16, u16) = bytes;
+            const repeated: @Vector(16, u16) = @shuffle(u16, add, undefined, @Vector(16, i32){ 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 });
+            const out: @Vector(16, u8) = @truncate((wide * @as(@Vector(16, u16), @splat(weight)) + repeated) >> @splat(8));
+            block.* = out;
+        }
+        for (pixels[i..]) |*pixel| {
+            const bytes: @Vector(4, u8) = std.mem.asBytes(pixel).*;
+            const out: @Vector(4, u8) = @truncate((@as(V, bytes) * @as(V, @splat(weight)) + add) >> @splat(8));
+            std.mem.asBytes(pixel).* = out;
+        }
+    }
+};
+
+test "packed solid spans preserve coverage rounding across block and tail" {
+    const initial = PremultipliedColorU8.fromRgbaUnchecked(5, 127, 198, 255);
+    for ([_]bool{ false, true }) |over| {
+        const solid: Solid = .{ .rgba = .{ 0, 33, 126, 129 }, .over = over };
+        for (0..256) |coverage| {
+            var pixels: [7]PremultipliedColorU8 = @splat(initial);
+            solid.span(&pixels, @intCast(coverage));
+            const alpha = (129 * coverage + 255) >> 8;
+            for (pixels) |pixel| {
+                inline for (std.mem.asBytes(&pixel), std.mem.asBytes(&initial), 0..) |actual, d, i| {
+                    const product = solid.rgba[i] * coverage;
+                    const expected = if (over)
+                        ((product + 255) >> 8) + ((d * (255 - alpha) + 255) >> 8)
+                    else
+                        (product + d * (255 - coverage) + 255) >> 8;
+                    try std.testing.expectEqual(expected, @as(usize, actual));
+                }
+            }
+        }
+    }
+}

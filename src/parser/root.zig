@@ -1,6 +1,6 @@
 //! Port of usvg/src/parser/mod.rs: an SVG file (plain or gzipped) becomes a
-//! `tree.Tree`. The tree's arena holds everything, the XML document and the
-//! decompressed bytes included, because element ids point into them.
+//! `tree.Tree`. The tree keeps the input bytes and normalized strings.
+//! The flat XML and SVG indexes live only until their consumers finish.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tree = @import("../tree.zig");
@@ -53,7 +53,9 @@ pub fn parseNested(gpa: Allocator, data: []const u8, options: *const Options) Er
 pub fn parseXmlDoc(gpa: Allocator, doc: *const xml.Document, options: *const Options) Error!*tree.Tree {
     const arena = try newTreeArena(gpa);
     errdefer destroyTreeArena(arena);
-    return convertXml(arena, doc, options);
+    var index = std.heap.ArenaAllocator.init(gpa);
+    defer index.deinit();
+    return convert(arena, try readSvg(arena.allocator(), index.allocator(), doc, options), options);
 }
 
 fn newTreeArena(gpa: Allocator) Allocator.Error!*std.heap.ArenaAllocator {
@@ -82,21 +84,31 @@ fn parseIn(tree_arena: *std.heap.ArenaAllocator, data: []const u8, options: *con
 
 fn parseStr(tree_arena: *std.heap.ArenaAllocator, text: []const u8, options: *const Options) Error!*tree.Tree {
     const arena = tree_arena.allocator();
-    // The XML document is no longer needed once `svgtree` is built, so drop it
-    // before the conversion to lower the peak memory usage.
-    const xml_doc = xml.Document.parseWithOptions(arena, text, .{ .allow_dtd = true }) catch return error.ParsingFailed;
-    return convertXml(tree_arena, &xml_doc, options);
+    var index = std.heap.ArenaAllocator.init(tree_arena.child_allocator);
+    defer index.deinit();
+    const doc = blk: {
+        var xml_index = std.heap.ArenaAllocator.init(tree_arena.child_allocator);
+        defer xml_index.deinit();
+        var diag: xml.Diagnostic = .{};
+        const xml_doc = @import("../xml/parse.zig").parseIndexed(arena, xml_index.allocator(), text, .{ .allow_dtd = true }, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.ParsingFailed,
+        };
+        break :blk try readSvg(arena, index.allocator(), &xml_doc, options);
+    };
+    return convert(tree_arena, doc, options);
 }
 
-fn convertXml(tree_arena: *std.heap.ArenaAllocator, xml_doc: *const xml.Document, options: *const Options) Error!*tree.Tree {
-    const arena = tree_arena.allocator();
-    const doc = svgtree.parseTree(arena, xml_doc, options.style_sheet, options.max_depth) catch |err| switch (err) {
+fn readSvg(arena: Allocator, index: Allocator, xml_doc: *const xml.Document, options: *const Options) Error!*svgtree.Document {
+    return svgtree.parseIndexed(arena, index, xml_doc, options.style_sheet, options.max_depth) catch |err| switch (err) {
         error.NodesLimitReached => return error.ElementsLimitReached,
         // `roxmltree::Error::NoRootNode`.
         error.NoRootNode => return error.ParsingFailed,
         error.OutOfMemory => return error.OutOfMemory,
     };
+}
 
+fn convert(tree_arena: *std.heap.ArenaAllocator, doc: *svgtree.Document, options: *const Options) Error!*tree.Tree {
     return converter.convertDoc(doc, options, tree_arena) catch |err| switch (err) {
         error.InvalidSize => return error.InvalidSize,
         error.OutOfMemory => return error.OutOfMemory,

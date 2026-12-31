@@ -35,12 +35,25 @@ const SCALE = 1 << SHIFT;
 const MASK = SCALE - 1;
 
 /// Fills `path` with antialiasing, clipped to `clip`.
+pub const Cache = @import("coverage.zig").Cache;
+
 pub fn fillPath(
     arena: Allocator,
     path: *const Path,
     fill_rule: FillRule,
     clip: *const ScreenIntRect,
     blitter: Blitter,
+) Allocator.Error!void {
+    return fillCached(arena, path, fill_rule, clip, blitter, null);
+}
+
+pub fn fillCached(
+    arena: Allocator,
+    path: *const Path,
+    fill_rule: FillRule,
+    clip: *const ScreenIntRect,
+    blitter: Blitter,
+    cache: ?*Cache,
 ) Allocator.Error!void {
     // Unlike `path.bounds.to_rect()?.round_out()`,
     // this method rounds out first and then converts into a Rect.
@@ -75,7 +88,7 @@ pub fn fillPath(
     // TODO: SkScanClipper
     // TODO: AAA
 
-    try fillPathImpl(arena, path, fill_rule, ir, clip, blitter);
+    try fillPathImpl(arena, path, fill_rule, ir, clip, blitter, cache);
 }
 
 // Would any of the coordinates of this rectangle not fit in a short,
@@ -106,13 +119,13 @@ fn fillPathImpl(
     bounds: IntRect,
     clip: *const ScreenIntRect,
     blitter: Blitter,
+    cache: ?*Cache,
 ) Allocator.Error!void {
     // TODO: MaskSuperBlitter
 
     // TODO: 15% slower than skia, find out why
     var sb = (try SuperBlitter.init(arena, bounds, clip, blitter)) orelse return; // clipped out, nothing else to do
     // Rust drops the super blitter at the end of the function, which flushes it.
-    defer sb.flush();
 
     const path_contained_in_clip = if (geom.IntRectExt.toScreenIntRect(bounds)) |b|
         clip.contains(b)
@@ -121,6 +134,21 @@ fn fillPathImpl(
         // the path is out of clip.
         false;
 
+    var prepared: ?std.ArrayList(@import("../edge.zig").Edge) = null;
+    if (cache) |entry| {
+        if (path_contained_in_clip and bounds.width <= 128 and bounds.height <= 128 and
+            bounds.x > 0 and bounds.y > 0 and bounds.right() < 4096 and bounds.bottom() < 4096)
+        {
+            const builder = @import("../edge_builder.zig").BasicEdgeBuilder;
+            prepared = (try builder.buildEdges(arena, path, null, SHIFT)) orelse return;
+            const edges = prepared.?.items[1..];
+            if (edges.len <= entry.edges.len) {
+                if (entry.match(edges, bounds, fill_rule)) return entry.replay(bounds, sb.runs, blitter);
+                sb.record = entry;
+            }
+        }
+    }
+    defer sb.flush();
     try scan_path.fillPathImpl(
         arena,
         path,
@@ -130,6 +158,7 @@ fn fillPathImpl(
         bounds.bottom(),
         SHIFT,
         path_contained_in_clip,
+        prepared,
         sb.asBlitter(),
     );
 }
@@ -170,6 +199,7 @@ const SuperBlitter = struct {
     base: BaseSuperBlitter,
     runs: AlphaRuns,
     offset_x: usize,
+    record: ?*Cache = null,
 
     fn init(arena: Allocator, bounds: IntRect, clip_rect: *const ScreenIntRect, blitter: Blitter) Allocator.Error!?SuperBlitter {
         const base = BaseSuperBlitter.init(bounds, clip_rect, blitter) orelse return null;
@@ -192,6 +222,7 @@ const SuperBlitter = struct {
     fn flush(self: *SuperBlitter) void {
         if (self.base.curr_iy >= self.base.top) {
             if (!self.runs.isEmpty()) {
+                if (self.record) |entry| entry.record(self.base.curr_iy - self.base.top, self.runs);
                 self.base.real_blitter.blitAntiH(
                     self.base.left,
                     @intCast(self.base.curr_iy),

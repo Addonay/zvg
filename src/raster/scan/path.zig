@@ -60,6 +60,7 @@ pub fn fillPath(
         ir.bottom(),
         0,
         path_contained_in_clip,
+        null,
         blitter,
     );
 }
@@ -120,6 +121,7 @@ pub fn fillPathImpl(
     stop_y_in: i32,
     shift_edges_up: i32,
     path_contained_in_clip: bool,
+    prepared: ?std.ArrayList(Edge),
     blitter: Blitter,
 ) Allocator.Error!void {
     var start_y = start_y_in;
@@ -131,13 +133,10 @@ pub fn fillPathImpl(
         null
     else
         &shifted_clip;
-    const built = (try BasicEdgeBuilder.buildEdges(arena, path, clip, shift_edges_up)) orelse return; // no edges to render, just return
-    var edges: std.ArrayList(Edge) = .empty;
-    try edges.appendSlice(arena, built);
-
-    std.sort.block(Edge, edges.items, {}, edgeLessThan);
-
-    for (edges.items, 0..) |*edge, i| {
+    var edges = prepared orelse (try BasicEdgeBuilder.buildEdges(arena, path, clip, shift_edges_up)) orelse return; // no edges to render, just return
+    const interior = edges.items[1..];
+    try @import("../../stable_sort.zig").sort(arena, Edge, interior, edgeLessThan);
+    for (interior, 0..) |*edge, i| {
         // 0 will be set later, so start with 1.
         edge.asLineMut().prev = @as(u32, @intCast(i)) + 0;
         edge.asLineMut().next = @as(u32, @intCast(i)) + 2;
@@ -146,7 +145,7 @@ pub fn fillPathImpl(
     const EDGE_HEAD_Y: i32 = std.math.minInt(i32);
     const EDGE_TAIL_Y: i32 = std.math.maxInt(i32);
 
-    try edges.insert(arena, 0, .{ .line = .{
+    edges.items[0] = .{ .line = .{
         .prev = null,
         .next = 1,
         .x = std.math.minInt(i32),
@@ -154,7 +153,7 @@ pub fn fillPathImpl(
         .first_y = EDGE_HEAD_Y,
         .last_y = 0,
         .winding = 0,
-    } });
+    } };
 
     try edges.append(arena, .{ .line = .{
         .prev = @as(u32, @intCast(edges.items.len - 1)),

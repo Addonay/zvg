@@ -124,6 +124,7 @@ pub fn execute(
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
 
+    if (try blurInPlace(&store, steps, scratch.allocator())) return;
     for (steps.steps) |step| {
         try executeStep(&store, step, renderer, scratch.allocator());
         _ = scratch.reset(.retain_capacity);
@@ -134,6 +135,33 @@ pub fn execute(
         var job = store.beginOutput(rect);
         kernels.offset(job.inputs.read(steps.output), job.target, .{ 0, 0 });
     }
+}
+
+// A standalone linear-light blur normally needs two full-size color
+// buffers. Pointwise conversion can alias the input, and a multipass blur
+// finishes reading the input before its final pass writes the output.
+fn blurInPlace(store: *Store, plan: plan_mod.Steps, arena: Allocator) Allocator.Error!bool {
+    const steps = plan.steps;
+    if (steps.len != 3 or steps[0] != .convert or steps[1] != .gaussian_blur or steps[2] != .convert) return false;
+    const before = steps[0].convert;
+    const blur = steps[1].gaussian_blur;
+    const after = steps[2].convert;
+    if (before.dst != blur.src or blur.dst != after.src or after.dst != plan.output or
+        before.from == before.to or after.from == after.to or store.images[before.src].location != .source) return false;
+    const input = plan.rects[before.src];
+    const output = plan.rects[blur.dst];
+    if (!std.meta.eql(input, plan.rects[blur.src]) or !std.meta.eql(output, plan.rects[after.dst])) return false;
+    const pm = &store.pixmap;
+    const src = pm.source().clip(input);
+    const dst = pm.target().clip(output);
+    if (!std.meta.eql(src.rect(), input) or !std.meta.eql(dst.rect(), output)) return false;
+    const kernel = try core.Blur.init(arena, blur.std_dev, input, output);
+    if (kernel != .decimated or kernel.decimated.passes.len < 2) return false;
+    try kernels.convert(arena, src, pm.target().clip(input), before.from, before.to);
+    try @import("kernels/blur.zig").decimated(arena, src, dst, kernel.decimated.passes, kernel.decimated.weights);
+    _ = store.beginOutput(output);
+    try kernels.convert(arena, pm.source().clip(output), dst, after.from, after.to);
+    return true;
 }
 
 const Location = union(enum) {
@@ -367,4 +395,41 @@ fn sized(gpa: Allocator, slot: *[]u8, rect: IntRect) Allocator.Error![]u8 {
 
 fn lenOf(rect: IntRect) usize {
     return @as(usize, rect.width()) * @as(usize, rect.height()) * 4;
+}
+
+test "in-place linear blur matches separate planes with clipped output" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var data: [39 * 27 * 4]u8 = undefined;
+    for (0..39 * 27) |i| {
+        const channel: u8 = @truncate(i * 79);
+        data[i * 4 ..][0..4].* = .{ channel, channel / 2, channel / 3, channel };
+    }
+    const input = IntRect.init(0, 0, 39, 27);
+    const output = IntRect.init(1, 2, 35, 23);
+    const std_dev = [2]f32{ 5, 3 };
+    const steps = plan_mod.Steps{
+        .steps = &.{
+            .{ .convert = .{ .src = 0, .dst = 1, .from = .srgb, .to = .linear_rgb } },
+            .{ .gaussian_blur = .{ .src = 1, .dst = 2, .std_dev = std_dev } },
+            .{ .convert = .{ .src = 2, .dst = 3, .from = .linear_rgb, .to = .srgb } },
+        },
+        .rects = &.{ input, input, output, output },
+        .output = 3,
+    };
+    var images = [_]Image{.{ .location = .source, .rect = input }};
+    var store = Store{ .pixmap = .fromData(&data, 39, 27), .images = &images, .buffers = &.{}, .gpa = gpa };
+    var temp: [data.len]u8 = undefined;
+    var blurred: [data.len]u8 = undefined;
+    var expected: [data.len]u8 = @splat(0);
+    var linear = root.PixmapMut.fromData(&temp, 39, 27);
+    var result = root.PixmapMut.fromData(&blurred, 39, 27);
+    var reference = root.PixmapMut.fromData(&expected, 39, 27);
+    try kernels.convert(a, store.pixmap.source(), linear.target(), .srgb, .linear_rgb);
+    try kernels.gaussianBlur(a, linear.source(), result.target().clip(output), std_dev);
+    try kernels.convert(a, result.source().clip(output), reference.target().clip(output), .linear_rgb, .srgb);
+    try std.testing.expect(try blurInPlace(&store, steps, a));
+    try std.testing.expectEqualSlices(u8, &expected, &data);
 }

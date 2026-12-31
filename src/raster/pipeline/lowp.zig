@@ -246,11 +246,8 @@ fn normalize16(x: f32x16) f32x16 {
 
 /// `save_to_u16x16`: each lane is cast with a saturating `as u16`.
 fn saveToU16x16(v: f32x16) u16x16 {
-    var out: u16x16 = undefined;
-    inline for (0..16) |i| {
-        out[i] = std.math.lossyCast(u16, v[i]);
-    }
-    return out;
+    // vmax maps NaN to zero, matching lossyCast before vector conversion.
+    return @intFromFloat(highp.vmin(highp.vmax(v, @splat(0)), @splat(65535)));
 }
 
 // ---------------------------------------------------------------------------
@@ -650,14 +647,11 @@ fn gradient(p: *Pipeline) void {
 
     // N.B. The loop starts at 1 because idx 0 is the color to use before the first stop.
     const t = join(p.r, p.g);
-    const tv: [16]f32 = t;
     var idx: u16x16 = @splat(0);
     var i: usize = 1;
     while (i < ctx.len) : (i += 1) {
         const tt = ctx.t_values.items[i];
-        inline for (0..16) |k| {
-            idx[k] +%= @intFromBool(tv[k] >= tt);
-        }
+        idx +%= @select(u16, t >= @as(f32x16, @splat(tt)), splat16(1), splat16(0));
     }
     gradientLookup(ctx, idx, t, &p.r, &p.g, &p.b, &p.a);
 
@@ -703,6 +697,14 @@ fn gradientLookup(
     b: *u16x16,
     a: *u16x16,
 ) void {
+    // Most adjacent pixels share one interval. Broadcast its coefficients
+    // and reserve the per-lane gather for blocks crossing a stop.
+    if (@reduce(.And, idx == @as(u16x16, @splat(idx[0])))) {
+        const f = ctx.factors.items[idx[0]];
+        const bi = ctx.biases.items[idx[0]];
+        roundF32ToU16(mad(t, @splat(f.r), @splat(bi.r)), mad(t, @splat(f.g), @splat(bi.g)), mad(t, @splat(f.b), @splat(bi.b)), mad(t, @splat(f.a), @splat(bi.a)), r, g, b, a);
+        return;
+    }
     var fr: f32x16 = undefined;
     var fg: f32x16 = undefined;
     var fb: f32x16 = undefined;
@@ -759,9 +761,9 @@ fn roundF32ToU16(
     const bf = normalize16(bf_in) * k255 + k05;
     const af = af_in * k255 + k05;
 
-    r.* = saveToU16x16(rf);
-    g.* = saveToU16x16(gf);
-    b.* = saveToU16x16(bf);
+    r.* = @intFromFloat(rf);
+    g.* = @intFromFloat(gf);
+    b.* = @intFromFloat(bf);
     a.* = saveToU16x16(af);
 }
 
@@ -800,14 +802,20 @@ fn load8888Tail(tail: usize, data: []const PremultipliedColorU8, r: *u16x16, g: 
 }
 
 fn store8888(r: u16x16, g: u16x16, b: u16x16, a: u16x16, data: *[STAGE_WIDTH]PremultipliedColorU8) void {
-    inline for (0..STAGE_WIDTH) |i| {
-        data[i] = PremultipliedColorU8.fromRgbaUnchecked(
-            @truncate(r[i]),
-            @truncate(g[i]),
-            @truncate(b[i]),
-            @truncate(a[i]),
-        );
-    }
+    // Interleave bytes in two shuffle levels, independent of host endianness.
+    const Bytes = @Vector(16, u8);
+    const pairs = comptime blk: {
+        var mask: [32]i32 = undefined;
+        for (0..16) |i| {
+            mask[i * 2] = @intCast(i);
+            mask[i * 2 + 1] = ~@as(i32, @intCast(i));
+        }
+        break :blk @as(@Vector(32, i32), mask);
+    };
+    const rg = @shuffle(u8, @as(Bytes, @truncate(r)), @as(Bytes, @truncate(g)), pairs);
+    const ba = @shuffle(u8, @as(Bytes, @truncate(b)), @as(Bytes, @truncate(a)), pairs);
+    const rgba = @shuffle(u16, @as(u16x16, @bitCast(rg)), @as(u16x16, @bitCast(ba)), pairs);
+    std.mem.asBytes(data).* = @as(@Vector(64, u8), @bitCast(rgba));
 }
 
 fn store8888Tail(r: u16x16, g: u16x16, b: u16x16, a: u16x16, tail: usize, data: []PremultipliedColorU8) void {

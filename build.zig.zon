@@ -1,6 +1,6 @@
 .{
     .name = .zvg,
-    .version = "0.1.1",
+    .version = "0.1.2",
     .fingerprint = 0xc941e1f987444c5,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
@@ -14,5 +14,5 @@
             .hash = "wuffz-0.1.0-Xe_Wf_LmLQDu65l9jj-7-yvIRYNyuM_f1YmQ5eb-6JjQ",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "examples", "README.md", "CHANGELOG.md", "NOTICE.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "examples", "tools/bench.zig", "README.md", "CHANGELOG.md", "NOTICE.md" },
 }

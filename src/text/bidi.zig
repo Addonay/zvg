@@ -561,7 +561,7 @@ fn resolveBrackets(
             }
         }
     }
-    std.mem.sort([2]usize, pairs.items, {}, struct {
+    std.sort.heap([2]usize, pairs.items, {}, struct {
         fn lt(_: void, a: [2]usize, b: [2]usize) bool {
             return a[0] < b[0];
         }
